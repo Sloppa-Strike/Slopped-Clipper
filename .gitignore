@@ -1,0 +1,8 @@
+build*/
+dist/
+out/
+.vs/
+*.user
+CMakeUserPresets.json
+clipper.ini
+clipper.log
