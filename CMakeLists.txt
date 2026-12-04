@@ -65,8 +65,9 @@ add_executable(SloppedClipper WIN32
     res/app.rc
 )
 
-target_include_directories(SloppedClipper PRIVATE "${FFMPEG_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/res")
-target_compile_definitions(SloppedClipper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_include_directories(SloppedClipper SYSTEM PRIVATE "${FFMPEG_ROOT}/include")
+target_include_directories(SloppedClipper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/res")
+target_compile_definitions(SloppedClipper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(SloppedClipper PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi ole32 winmm shell32 user32)
 
 if(MSVC)
