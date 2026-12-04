@@ -38,7 +38,7 @@ private:
 
     // Published by the threads before they signal init; read-only afterwards.
     StreamDesc videoDesc_;
-    StreamDesc audioDesc_;
+    std::vector<StreamDesc> audioDescs_;
 };
 
 // Blocks until in-flight clip saves finish (or the timeout passes). Call before exiting.

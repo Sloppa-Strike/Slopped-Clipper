@@ -28,14 +28,15 @@ struct PacketEntry {
 class PacketRing {
 public:
     void SetRetentionUs(int64_t us);
+    void SetAudioTracks(size_t n);  // clears audio
     void Clear();
 
     void PushVideo(PacketPtr pkt, int64_t tsUs, bool key);
-    void PushAudio(PacketPtr pkt, int64_t tsUs);
+    void PushAudio(size_t track, PacketPtr pkt, int64_t tsUs);
 
     struct Snapshot {
         std::vector<PacketEntry> video;  // starts on a keyframe
-        std::vector<PacketEntry> audio;  // tsUs >= video.front().tsUs
+        std::vector<std::vector<PacketEntry>> audio;  // per track; tsUs >= video.front().tsUs
     };
     // Copies references to the newest `clipUs` of footage (rounded back to the previous keyframe).
     bool Take(int64_t clipUs, Snapshot& out) const;
@@ -47,7 +48,7 @@ private:
 
     mutable std::mutex m_;
     std::deque<PacketEntry> video_;
-    std::deque<PacketEntry> audio_;
+    std::vector<std::deque<PacketEntry>> audio_;
     int64_t retentionUs_ = 32'000'000;
     size_t bytes_ = 0;
 };

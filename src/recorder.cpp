@@ -1,6 +1,6 @@
 #include "recorder.h"
 
-#include "audio_pipeline.h"
+#include "audio_engine.h"
 #include "video_pipeline.h"
 
 #include <mmsystem.h>
@@ -35,7 +35,8 @@ bool Recorder::Start(const Config& cfg, std::wstring& err) {
     // Keep one extra GOP (1 s) plus slack so a full-length clip can always start on a keyframe.
     ring_.SetRetentionUs((static_cast<int64_t>(cfg.clipSeconds) + 2) * 1'000'000);
     videoDesc_ = {};
-    audioDesc_ = {};
+    audioDescs_.clear();
+    ring_.SetAudioTracks(0);
     stop_ = false;
 
     std::string verr;
@@ -59,7 +60,8 @@ bool Recorder::Start(const Config& cfg, std::wstring& err) {
         CloseHandle(adone);
         if (!aerr.empty()) {
             audio_.join();
-            audioDesc_ = {};
+            audioDescs_.clear();
+            ring_.SetAudioTracks(0);
             Log("Audio init failed, recording video only: %s", aerr.c_str());
             err = L"Audio disabled: " + ToWide(aerr);  // non-fatal
         }
@@ -132,19 +134,20 @@ void Recorder::AudioThread(std::string* initErr, HANDLE initDone) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     {
-        AudioPipeline ap;
+        AudioEngine ae;
         std::string err;
-        if (!ap.Init(err)) {
+        if (!ae.Init(cfg_, err)) {
             *initErr = err.empty() ? "unknown error" : err;
             SetEvent(initDone);
             if (SUCCEEDED(co)) CoUninitialize();
             return;
         }
-        audioDesc_ = {ap.Params(), {1, AudioPipeline::kRate}};
+        audioDescs_ = ae.Tracks();
+        ring_.SetAudioTracks(audioDescs_.size());
         SetEvent(initDone);
 
         while (!stop_) {
-            ap.Poll(ring_);
+            ae.Poll(ring_);
             Sleep(10);
         }
     }
@@ -164,9 +167,9 @@ void Recorder::SaveClip(HWND notifyWnd, const std::wstring& folder) {
     std::filesystem::create_directories(folder, ec);
     const std::wstring path = MakeClipPath(folder);
     const StreamDesc v = videoDesc_;
-    const StreamDesc a = audioDesc_;
+    const std::vector<StreamDesc> a = audioDescs_;
     const double secs = (snap->video.back().tsUs - snap->video.front().tsUs) / 1e6;
-    Log("Saving %.1f s clip (%zu video, %zu audio packets) -> %s", secs, snap->video.size(), snap->audio.size(),
+    Log("Saving %.1f s clip (%zu video packets, %zu audio tracks) -> %s", secs, snap->video.size(), a.size(),
         ToUtf8(path).c_str());
 
     ++g_activeSaves;

@@ -1,6 +1,7 @@
 #include "packet_ring.h"
 
 #include <algorithm>
+#include <climits>
 
 extern "C" {
 #include <libavcodec/packet.h>
@@ -18,10 +19,17 @@ void PacketRing::SetRetentionUs(int64_t us) {
     TrimLocked();
 }
 
+void PacketRing::SetAudioTracks(size_t n) {
+    std::lock_guard<std::mutex> lk(m_);
+    for (auto& a : audio_)
+        for (auto& e : a) bytes_ -= e.pkt->size;
+    audio_.assign(n, {});
+}
+
 void PacketRing::Clear() {
     std::lock_guard<std::mutex> lk(m_);
     video_.clear();
-    audio_.clear();
+    for (auto& a : audio_) a.clear();
     bytes_ = 0;
 }
 
@@ -34,19 +42,20 @@ void PacketRing::PushVideo(PacketPtr pkt, int64_t tsUs, bool key) {
     TrimLocked();
 }
 
-void PacketRing::PushAudio(PacketPtr pkt, int64_t tsUs) {
+void PacketRing::PushAudio(size_t track, PacketPtr pkt, int64_t tsUs) {
     std::lock_guard<std::mutex> lk(m_);
+    if (track >= audio_.size()) return;
     bytes_ += pkt->size;
-    audio_.push_back({std::move(pkt), tsUs, true});
+    audio_[track].push_back({std::move(pkt), tsUs, true});
     TrimLocked();
 }
 
 void PacketRing::TrimLocked() {
-    if (video_.empty() && audio_.empty()) return;
-
-    int64_t newest = 0;
+    int64_t newest = INT64_MIN;
     if (!video_.empty()) newest = video_.back().tsUs;
-    if (!audio_.empty()) newest = std::max(newest, audio_.back().tsUs);
+    for (const auto& a : audio_)
+        if (!a.empty()) newest = std::max(newest, a.back().tsUs);
+    if (newest == INT64_MIN) return;
     const int64_t cutoff = newest - retentionUs_;
 
     // Drop whole GOPs while the *next* GOP still starts at or before the cutoff.
@@ -61,9 +70,11 @@ void PacketRing::TrimLocked() {
     }
 
     const int64_t audioCutoff = video_.empty() ? cutoff : std::min(cutoff, video_.front().tsUs);
-    while (!audio_.empty() && audio_.front().tsUs < audioCutoff) {
-        bytes_ -= audio_.front().pkt->size;
-        audio_.pop_front();
+    for (auto& a : audio_) {
+        while (!a.empty() && a.front().tsUs < audioCutoff) {
+            bytes_ -= a.front().pkt->size;
+            a.pop_front();
+        }
     }
 }
 
@@ -82,9 +93,10 @@ bool PacketRing::Take(int64_t clipUs, Snapshot& out) const {
 
     out.video.assign(video_.begin() + static_cast<std::ptrdiff_t>(start), video_.end());
     const int64_t startTs = out.video.front().tsUs;
-    for (const auto& a : audio_) {
-        if (a.tsUs >= startTs) out.audio.push_back(a);
-    }
+    out.audio.assign(audio_.size(), {});
+    for (size_t t = 0; t < audio_.size(); ++t)
+        for (const auto& a : audio_[t])
+            if (a.tsUs >= startTs) out.audio[t].push_back(a);
     return true;
 }
 

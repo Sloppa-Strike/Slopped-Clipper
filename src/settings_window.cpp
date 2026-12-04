@@ -1,6 +1,7 @@
 #include "settings_window.h"
 
 #include "notify.h"
+#include "audio_engine.h"    // ListAudioApps, ListMicrophones
 #include "video_pipeline.h"  // ListMonitors
 
 #include <commctrl.h>
@@ -33,6 +34,19 @@ enum Id : int {
     IDC_SOUND_BROWSE,
     IDC_SOUND_TEST,
     IDC_OPEN_FOLDER,
+    IDC_TRACKS,
+    IDC_TRACKS_HINT,
+    IDC_MIC,
+    IDC_MIC_DEVICE,
+    IDC_MIC_VOL,
+    IDC_MIC_VOL_LABEL,
+    IDC_VOICE_APPS,
+    IDC_GAME_APPS,
+    IDC_BLACKLIST,
+    IDC_APP_PICK,
+    IDC_ADD_BLOCK,
+    IDC_ADD_VOICE,
+    IDC_ADD_GAME,
 };
 
 const int kResHeights[] = {720, 1080, 1440, 2160, 0};
@@ -51,6 +65,7 @@ struct State {
     UINT dpi = 96;
     std::vector<int> resHeights;
     std::vector<std::wstring> encoders;
+    std::vector<std::wstring> micIds;  // [0] = "" (Windows default)
     WORD initialHotkey = 0;
 } g;
 
@@ -70,8 +85,8 @@ HWND Ctl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int
     return c;
 }
 HWND Label(const wchar_t* text, int x, int y, int w) { return Ctl(L"STATIC", text, SS_LEFT, x, y + 3, w, 20); }
-HWND Header(const wchar_t* text, int y) {
-    HWND h = Ctl(L"STATIC", text, SS_LEFT, 16, y, 440, 20);
+HWND Header(const wchar_t* text, int x, int y) {
+    HWND h = Ctl(L"STATIC", text, SS_LEFT, x, y, 440, 20);
     SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g.bold), TRUE);
     return h;
 }
@@ -114,6 +129,33 @@ void UpdateQualityLabel() {
     SetWindowTextW(Item(IDC_QUALITY_LABEL), (std::to_wstring(q) + L"%").c_str());
 }
 
+void UpdateMicVolumeLabel() {
+    const int v = static_cast<int>(SendMessageW(Item(IDC_MIC_VOL), TBM_GETPOS, 0, 0));
+    SetWindowTextW(Item(IDC_MIC_VOL_LABEL), (std::to_wstring(v) + L"%").c_str());
+}
+
+void UpdateAudioEnabled() {
+    const BOOL audio = Checked(IDC_AUDIO);
+    const BOOL mic = audio && Checked(IDC_MIC);
+    for (int id : {IDC_TRACKS, IDC_MIC, IDC_VOICE_APPS, IDC_GAME_APPS, IDC_BLACKLIST, IDC_APP_PICK, IDC_ADD_BLOCK,
+                   IDC_ADD_VOICE, IDC_ADD_GAME})
+        EnableWindow(Item(id), audio);
+    for (int id : {IDC_MIC_DEVICE, IDC_MIC_VOL}) EnableWindow(Item(id), mic);
+    const bool separate = SendMessageW(Item(IDC_TRACKS), CB_GETCURSEL, 0, 0) == 0;
+    SetWindowTextW(Item(IDC_TRACKS_HINT), separate ? L"Track 1 = Game. Most players only play track 1."
+                                                   : L"Everything (and the mic) mixed into one track.");
+}
+
+// Appends the picked app to one of the list edits.
+void AddPickedApp(int listId) {
+    const std::wstring app = Text(IDC_APP_PICK);
+    if (app.empty()) return;
+    auto list = ParseAppList(Text(listId));
+    for (const auto& a : ParseAppList(app))
+        if (std::find(list.begin(), list.end(), a) == list.end()) list.push_back(a);
+    SetWindowTextW(Item(listId), JoinAppList(list).c_str());
+}
+
 void UpdateSoundEnabled() {
     const BOOL on = Checked(IDC_SOUND);
     EnableWindow(Item(IDC_SOUND_FILE), on);
@@ -152,10 +194,11 @@ bool PickPath(bool folder, std::wstring& inout) {
 
 void BuildControls() {
     const Config& c = g.cfg;
-    const int L = 16, C = 150;  // label column, control column
+    int L = 16, C = 150;  // left column: label x, control x
     int y = 14;
 
-    Header(L"Recording", y);
+    // ---------------- left column: Recording, Saving
+    Header(L"Recording", L, y);
     y += 28;
     Label(L"Clip length", L, y, 130);
     Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, C, y, 90, 200, IDC_SECONDS);
@@ -191,8 +234,7 @@ void BuildControls() {
     Ctl(L"STATIC", L"", SS_LEFT, C + 252, y + 3, 50, 20, IDC_QUALITY_LABEL);
     UpdateQualityLabel();
     y += 24;
-    HWND hint = Label(L"Higher quality = bigger files. 75% is recommended.", C, y, 300);
-    EnableWindow(hint, FALSE);
+    EnableWindow(Label(L"Higher quality = bigger files. 75% is recommended.", C, y, 300), FALSE);
     y += 30;
 
     Label(L"Monitor", L, y, 130);
@@ -214,12 +256,9 @@ void BuildControls() {
     }
     SendMessageW(Item(IDC_ENCODER), CB_SETCURSEL,
                  std::find(g.encoders.begin(), g.encoders.end(), c.encoder) - g.encoders.begin(), 0);
-    y += 34;
+    y += 44;
 
-    Check(L"Record desktop audio (this app's own sounds are never recorded)", L, y, 440, IDC_AUDIO, c.audio);
-    y += 36;
-
-    Header(L"Saving", y);
+    Header(L"Saving", L, y);
     y += 28;
     Label(L"Save clips to", L, y, 130);
     Ctl(L"EDIT", c.folder.c_str(), ES_AUTOHSCROLL | WS_TABSTOP, C, y, 224, 24, IDC_FOLDER, WS_EX_CLIENTEDGE);
@@ -229,11 +268,10 @@ void BuildControls() {
     Ctl(HOTKEY_CLASSW, L"", WS_TABSTOP, C, y, 150, 24, IDC_HOTKEY, WS_EX_CLIENTEDGE);
     g.initialHotkey = ToHotkeyCtl(c.hotkeyMods, c.hotkeyVk);
     SendMessageW(Item(IDC_HOTKEY), HKM_SETHOTKEY, g.initialHotkey, 0);
-    HWND hkHint = Label(L"Click, then press the keys", C + 158, y, 150);
-    EnableWindow(hkHint, FALSE);
+    EnableWindow(Label(L"Click, then press the keys", C + 158, y, 150), FALSE);
     y += 38;
 
-    Header(L"After a clip is saved", y);
+    Header(L"After a clip is saved", L, y);
     y += 28;
     Check(L"Show a popup (auto-closes, never appears in recordings)", L, y, 440, IDC_OVERLAY, c.overlay);
     y += 26;
@@ -247,9 +285,84 @@ void BuildControls() {
     Ctl(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, C + 172, y - 1, 70, 26, IDC_SOUND_BROWSE);
     Ctl(L"BUTTON", L"Test", BS_PUSHBUTTON | WS_TABSTOP, C + 246, y - 1, 54, 26, IDC_SOUND_TEST);
     UpdateSoundEnabled();
-    y += 46;
+    const int leftBottom = y + 36;
 
-    Ctl(L"BUTTON", L"Open clips folder", BS_PUSHBUTTON | WS_TABSTOP, L, y, 130, 28, IDC_OPEN_FOLDER);
+    // ---------------- right column: Audio
+    L = 486;
+    C = 620;
+    y = 14;
+    Header(L"Audio", L, y);
+    y += 28;
+    Check(L"Record audio (this app's own sounds are never recorded)", L, y, 440, IDC_AUDIO, c.audio);
+    y += 30;
+    Label(L"Tracks", L, y, 130);
+    Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, C, y, 300, 200, IDC_TRACKS);
+    AddItems(IDC_TRACKS, {L"Separate: Game / Voice chat / Desktop / Mic", L"Single mixed track"});
+    SendMessageW(Item(IDC_TRACKS), CB_SETCURSEL, c.audioSeparate ? 0 : 1, 0);
+    y += 28;
+    HWND th = Ctl(L"STATIC", L"", SS_LEFT, C, y, 300, 20, IDC_TRACKS_HINT);
+    EnableWindow(th, FALSE);
+    y += 30;
+
+    Check(L"Record microphone", L, y, 300, IDC_MIC, c.mic);
+    y += 30;
+    Label(L"Microphone", L + 20, y, 110);
+    Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, C, y, 300, 240, IDC_MIC_DEVICE);
+    g.micIds = {L""};
+    SendMessageW(Item(IDC_MIC_DEVICE), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Windows default"));
+    int micSel = 0;
+    for (const auto& d : ListMicrophones()) {
+        g.micIds.push_back(d.id);
+        SendMessageW(Item(IDC_MIC_DEVICE), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(d.name.c_str()));
+        if (d.id == c.micDevice) micSel = static_cast<int>(g.micIds.size()) - 1;
+    }
+    if (!c.micDevice.empty() && micSel == 0) {
+        g.micIds.push_back(c.micDevice);
+        SendMessageW(Item(IDC_MIC_DEVICE), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"(saved device, not connected)"));
+        micSel = static_cast<int>(g.micIds.size()) - 1;
+    }
+    SendMessageW(Item(IDC_MIC_DEVICE), CB_SETCURSEL, micSel, 0);
+    y += 32;
+    Label(L"Mic volume", L + 20, y, 110);
+    HWND mv = Ctl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, C - 4, y, 250, 26, IDC_MIC_VOL);
+    SendMessageW(mv, TBM_SETRANGE, TRUE, MAKELPARAM(0, 200));
+    SendMessageW(mv, TBM_SETPAGESIZE, 0, 10);
+    SendMessageW(mv, TBM_SETPOS, TRUE, c.micVolume);
+    Ctl(L"STATIC", L"", SS_LEFT, C + 252, y + 3, 50, 20, IDC_MIC_VOL_LABEL);
+    UpdateMicVolumeLabel();
+    y += 40;
+
+    EnableWindow(Label(L"Comma-separated .exe names. steam.exe also covers steamwebhelper.exe.", L, y, 440), FALSE);
+    y += 26;
+    Label(L"Voice chat apps", L, y, 130);
+    Ctl(L"EDIT", JoinAppList(c.voiceApps).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, C, y, 300, 24, IDC_VOICE_APPS,
+        WS_EX_CLIENTEDGE);
+    y += 32;
+    Label(L"Always a game", L, y, 130);
+    Ctl(L"EDIT", JoinAppList(c.gameApps).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, C, y, 300, 24, IDC_GAME_APPS,
+        WS_EX_CLIENTEDGE);
+    SendMessageW(Item(IDC_GAME_APPS), EM_SETCUEBANNER, TRUE,
+                 reinterpret_cast<LPARAM>(L"Auto: the last fullscreen app you focused"));
+    y += 32;
+    Label(L"Never record", L, y, 130);
+    Ctl(L"EDIT", JoinAppList(c.blacklist).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, C, y, 300, 24, IDC_BLACKLIST,
+        WS_EX_CLIENTEDGE);
+    SendMessageW(Item(IDC_BLACKLIST), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"e.g. steam.exe"));
+    y += 34;
+    Label(L"Apps playing audio", L, y, 130);
+    Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, C, y, 130, 240, IDC_APP_PICK);
+    for (const auto& a : ListAudioApps())
+        SendMessageW(Item(IDC_APP_PICK), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(a.c_str()));
+    SendMessageW(Item(IDC_APP_PICK), CB_SETCURSEL, 0, 0);
+    Ctl(L"BUTTON", L"Block", BS_PUSHBUTTON | WS_TABSTOP, C + 136, y - 1, 52, 26, IDC_ADD_BLOCK);
+    Ctl(L"BUTTON", L"Voice", BS_PUSHBUTTON | WS_TABSTOP, C + 192, y - 1, 52, 26, IDC_ADD_VOICE);
+    Ctl(L"BUTTON", L"Game", BS_PUSHBUTTON | WS_TABSTOP, C + 248, y - 1, 52, 26, IDC_ADD_GAME);
+    UpdateAudioEnabled();
+    y += 36;
+
+    // ---------------- buttons
+    y = std::max(y, leftBottom) + 8;
+    Ctl(L"BUTTON", L"Open clips folder", BS_PUSHBUTTON | WS_TABSTOP, 16, y, 130, 28, IDC_OPEN_FOLDER);
     Ctl(L"BUTTON", L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP, C + 146, y, 74, 28, IDOK);
     Ctl(L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, C + 226, y, 74, 28, IDCANCEL);
     y += 44;
@@ -278,6 +391,13 @@ bool Collect(Config& out) {
     out.monitor = std::max(0, static_cast<int>(SendMessageW(Item(IDC_MONITOR), CB_GETCURSEL, 0, 0)));
     out.encoder = g.encoders[static_cast<size_t>(SendMessageW(Item(IDC_ENCODER), CB_GETCURSEL, 0, 0))];
     out.audio = Checked(IDC_AUDIO);
+    out.audioSeparate = SendMessageW(Item(IDC_TRACKS), CB_GETCURSEL, 0, 0) == 0;
+    out.mic = Checked(IDC_MIC);
+    out.micDevice = g.micIds[static_cast<size_t>(std::max<LRESULT>(0, SendMessageW(Item(IDC_MIC_DEVICE), CB_GETCURSEL, 0, 0)))];
+    out.micVolume = static_cast<int>(SendMessageW(Item(IDC_MIC_VOL), TBM_GETPOS, 0, 0));
+    out.voiceApps = ParseAppList(Text(IDC_VOICE_APPS));
+    out.gameApps = ParseAppList(Text(IDC_GAME_APPS));
+    out.blacklist = ParseAppList(Text(IDC_BLACKLIST));
 
     out.folder = Text(IDC_FOLDER);
     if (out.folder.empty()) return fail(L"Pick a folder to save clips to.", IDC_FOLDER);
@@ -305,6 +425,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_HSCROLL:
         if (reinterpret_cast<HWND>(lp) == Item(IDC_QUALITY)) UpdateQualityLabel();
+        if (reinterpret_cast<HWND>(lp) == Item(IDC_MIC_VOL)) UpdateMicVolumeLabel();
         return 0;
     case WM_CTLCOLORSTATIC: {  // plain window background instead of the dialog grey
         HDC dc = reinterpret_cast<HDC>(wp);
@@ -316,6 +437,22 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         switch (LOWORD(wp)) {
         case IDC_SOUND:
             UpdateSoundEnabled();
+            break;
+        case IDC_AUDIO:
+        case IDC_MIC:
+            UpdateAudioEnabled();
+            break;
+        case IDC_TRACKS:
+            if (HIWORD(wp) == CBN_SELCHANGE) UpdateAudioEnabled();
+            break;
+        case IDC_ADD_BLOCK:
+            AddPickedApp(IDC_BLACKLIST);
+            break;
+        case IDC_ADD_VOICE:
+            AddPickedApp(IDC_VOICE_APPS);
+            break;
+        case IDC_ADD_GAME:
+            AddPickedApp(IDC_GAME_APPS);
             break;
         case IDC_FOLDER_BROWSE: {
             std::wstring p = Text(IDC_FOLDER);

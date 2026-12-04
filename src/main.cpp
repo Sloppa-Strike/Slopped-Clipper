@@ -83,7 +83,10 @@ void RemoveTrayIcon() {
 
 bool CaptureSettingsDiffer(const Config& a, const Config& b) {
     return a.clipSeconds != b.clipSeconds || a.fps != b.fps || a.maxHeight != b.maxHeight || a.quality != b.quality ||
-           a.monitor != b.monitor || a.audio != b.audio || a.encoder != b.encoder || a.hdrWhiteNits != b.hdrWhiteNits;
+           a.monitor != b.monitor || a.audio != b.audio || a.encoder != b.encoder || a.hdrWhiteNits != b.hdrWhiteNits ||
+           a.audioSeparate != b.audioSeparate || a.mic != b.mic || a.micDevice != b.micDevice ||
+           a.micVolume != b.micVolume || a.voiceApps != b.voiceApps || a.gameApps != b.gameApps ||
+           a.blacklist != b.blacklist;
 }
 
 // Registers the clip hotkey from g.cfg; returns a warning if it's taken.
@@ -97,10 +100,13 @@ std::wstring RegisterClipHotkey() {
 
 // Applies g.cfg. The recorder (and its buffer) only restarts if a capture setting changed.
 void ApplyConfig(bool restartRecorder, bool startup) {
-    Log("Config: %d s, %d fps, max %dp, quality %d, monitor %d, audio %d, %s, hotkey %s, folder %s, overlay %d, "
-        "toast %d, sound %d", g.cfg.clipSeconds, g.cfg.fps, g.cfg.maxHeight, g.cfg.quality, g.cfg.monitor,
-        g.cfg.audio ? 1 : 0, ToUtf8(g.cfg.encoder).c_str(), ToUtf8(g.cfg.hotkeyText).c_str(),
-        ToUtf8(g.cfg.folder).c_str(), g.cfg.overlay ? 1 : 0, g.cfg.toast ? 1 : 0, g.cfg.sound ? 1 : 0);
+    Log("Config: %d s, %d fps, max %dp, quality %d, monitor %d, audio %d (%s, mic %d @ %d%%), %s, hotkey %s, folder %s, "
+        "overlay %d, toast %d, sound %d", g.cfg.clipSeconds, g.cfg.fps, g.cfg.maxHeight, g.cfg.quality, g.cfg.monitor,
+        g.cfg.audio ? 1 : 0, g.cfg.audioSeparate ? "separate" : "mixed", g.cfg.mic ? 1 : 0, g.cfg.micVolume,
+        ToUtf8(g.cfg.encoder).c_str(), ToUtf8(g.cfg.hotkeyText).c_str(), ToUtf8(g.cfg.folder).c_str(),
+        g.cfg.overlay ? 1 : 0, g.cfg.toast ? 1 : 0, g.cfg.sound ? 1 : 0);
+    Log("Config: voice apps [%s], game apps [%s], never record [%s]", ToUtf8(JoinAppList(g.cfg.voiceApps)).c_str(),
+        ToUtf8(JoinAppList(g.cfg.gameApps)).c_str(), ToUtf8(JoinAppList(g.cfg.blacklist)).c_str());
 
     std::wstring warn = RegisterClipHotkey();
     std::wstring recErr;

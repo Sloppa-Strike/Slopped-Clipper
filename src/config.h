@@ -2,6 +2,8 @@
 
 #include "common.h"
 
+#include <vector>
+
 namespace sc {
 
 struct Config {
@@ -15,6 +17,15 @@ struct Config {
     int monitor = 0;        // 0 = primary, then DXGI enumeration order
     bool audio = true;      // desktop audio (WASAPI loopback of default output)
     int hdrWhiteNits = 0;   // HDR desktops: nits that map to SDR white. 0 = Windows "SDR content brightness"
+
+    // [audio]
+    bool audioSeparate = true;  // Game / Voice / Desktop / Mic tracks; false = one mixed track
+    bool mic = false;
+    std::wstring micDevice;     // endpoint ID; empty = Windows default
+    int micVolume = 100;        // percent, 0..200
+    std::vector<std::wstring> voiceApps = {L"discord.exe", L"discordptb.exe", L"discordcanary.exe"};
+    std::vector<std::wstring> gameApps;   // always treated as the game, even windowed
+    std::vector<std::wstring> blacklist;  // never recorded (includes their child processes)
 
     // [encoder]
     std::wstring encoder = L"h264_nvenc";
@@ -43,6 +54,10 @@ bool SaveConfig(const std::wstring& path, const Config& c);
 
 bool ParseHotkey(const std::wstring& text, UINT& mods, UINT& vk);
 std::wstring HotkeyToText(UINT mods, UINT vk);
+
+// "a.exe, B" -> {"a.exe", "b.exe"} (lowercased, ".exe" appended when missing) and back.
+std::vector<std::wstring> ParseAppList(const std::wstring& s);
+std::wstring JoinAppList(const std::vector<std::wstring>& v);
 
 // NVENC -cq value for a 10..100 quality percentage.
 int QualityToCq(int quality);

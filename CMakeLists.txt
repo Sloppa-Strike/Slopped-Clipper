@@ -59,7 +59,7 @@ add_executable(SloppedClipper WIN32
     src/config.cpp src/config.h
     src/packet_ring.cpp src/packet_ring.h
     src/video_pipeline.cpp src/video_pipeline.h
-    src/audio_pipeline.cpp src/audio_pipeline.h
+    src/audio_engine.cpp src/audio_engine.h
     src/clip_writer.cpp src/clip_writer.h
     src/recorder.cpp src/recorder.h
     src/notify.cpp src/notify.h

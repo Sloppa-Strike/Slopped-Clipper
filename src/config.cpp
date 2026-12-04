@@ -31,6 +31,22 @@ const wchar_t kDefaultIni[] =
     L"; \"SDR content brightness\" setting. Raise it if clips look too bright, lower it if too dark.\r\n"
     L"hdr_white_nits=0\r\n"
     L"\r\n"
+    L"[audio]\r\n"
+    L"; tracks=separate: track 1 Game, 2 Voice chat, 3 Desktop (everything else), 4 Microphone.\r\n"
+    L";   Most players / Discord / browsers only play track 1. Use tracks=mixed for one combined track.\r\n"
+    L"tracks=separate\r\n"
+    L"mic=0\r\n"
+    L"; Microphone endpoint ID (pick it in Settings). Empty = Windows default microphone.\r\n"
+    L"mic_device=\r\n"
+    L"mic_volume=100\r\n"
+    L"; Comma-separated .exe names. A name also covers helpers named after it (steam.exe covers\r\n"
+    L"; steamwebhelper.exe) but never games a launcher started.\r\n"
+    L"voice_apps=discord.exe, discordptb.exe, discordcanary.exe\r\n"
+    L"; Always treated as the game, even windowed. Otherwise the game is the last fullscreen app in focus.\r\n"
+    L"game_apps=\r\n"
+    L"; Never recorded, on any track.\r\n"
+    L"blacklist=\r\n"
+    L"\r\n"
     L"[encoder]\r\n"
     L"; h264_nvenc, hevc_nvenc or av1_nvenc (av1 needs an RTX 40 series or newer).\r\n"
     L"codec=h264_nvenc\r\n"
@@ -147,6 +163,28 @@ bool ParseHotkey(const std::wstring& text, UINT& mods, UINT& vk) {
     return vk != 0;
 }
 
+std::vector<std::wstring> ParseAppList(const std::wstring& s) {
+    std::vector<std::wstring> out;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t end = s.find_first_of(L",;", start);
+        if (end == std::wstring::npos) end = s.size();
+        std::wstring item = Lower(Trim(s.substr(start, end - start)));
+        if (!item.empty()) {
+            if (item.size() < 4 || item.compare(item.size() - 4, 4, L".exe") != 0) item += L".exe";
+            if (std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
+std::wstring JoinAppList(const std::vector<std::wstring>& v) {
+    std::wstring s;
+    for (const auto& x : v) s += (s.empty() ? L"" : L", ") + x;
+    return s;
+}
+
 std::wstring HotkeyToText(UINT mods, UINT vk) {
     std::wstring s;
     if (mods & MOD_CONTROL) s += L"Ctrl+";
@@ -178,6 +216,13 @@ bool SaveConfig(const std::wstring& path, const Config& c) {
     ok &= put(L"capture", L"monitor", num(c.monitor));
     ok &= put(L"capture", L"audio", num(c.audio));
     ok &= put(L"capture", L"hdr_white_nits", num(c.hdrWhiteNits));
+    ok &= put(L"audio", L"tracks", c.audioSeparate ? L"separate" : L"mixed");
+    ok &= put(L"audio", L"mic", num(c.mic));
+    ok &= put(L"audio", L"mic_device", c.micDevice);
+    ok &= put(L"audio", L"mic_volume", num(c.micVolume));
+    ok &= put(L"audio", L"voice_apps", JoinAppList(c.voiceApps));
+    ok &= put(L"audio", L"game_apps", JoinAppList(c.gameApps));
+    ok &= put(L"audio", L"blacklist", JoinAppList(c.blacklist));
     ok &= put(L"encoder", L"codec", c.encoder);
     ok &= put(L"output", L"folder", c.folder);
     ok &= put(L"output", L"overlay", num(c.overlay));
@@ -210,6 +255,13 @@ Config LoadConfig(const std::wstring& path, std::wstring& warning) {
     c.monitor = ReadInt(path, L"capture", L"monitor", 0, 0, 16);
     c.audio = ReadInt(path, L"capture", L"audio", 1, 0, 1) != 0;
     c.hdrWhiteNits = ReadInt(path, L"capture", L"hdr_white_nits", 0, 0, 1000);
+    c.audioSeparate = Lower(Trim(ReadStr(path, L"audio", L"tracks", L"separate"))) != L"mixed";
+    c.mic = ReadInt(path, L"audio", L"mic", 0, 0, 1) != 0;
+    c.micDevice = Trim(ReadStr(path, L"audio", L"mic_device", L""));
+    c.micVolume = ReadInt(path, L"audio", L"mic_volume", 100, 0, 200);
+    c.voiceApps = ParseAppList(ReadStr(path, L"audio", L"voice_apps", L"discord.exe, discordptb.exe, discordcanary.exe"));
+    c.gameApps = ParseAppList(ReadStr(path, L"audio", L"game_apps", L""));
+    c.blacklist = ParseAppList(ReadStr(path, L"audio", L"blacklist", L""));
     c.encoder = Trim(ReadStr(path, L"encoder", L"codec", L"h264_nvenc"));
     if (c.encoder.empty()) c.encoder = L"h264_nvenc";
     c.folder = Expand(Trim(ReadStr(path, L"output", L"folder", L"%USERPROFILE%\\Videos\\Slopped Clips")));
