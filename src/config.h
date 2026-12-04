@@ -14,6 +14,7 @@ struct Config {
     // [capture]
     int monitor = 0;        // 0 = primary, then DXGI enumeration order
     bool audio = true;      // desktop audio (WASAPI loopback of default output)
+    int hdrWhiteNits = 0;   // HDR desktops: nits that map to SDR white. 0 = Windows "SDR content brightness"
 
     // [encoder]
     std::wstring encoder = L"h264_nvenc";

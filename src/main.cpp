@@ -83,7 +83,7 @@ void RemoveTrayIcon() {
 
 bool CaptureSettingsDiffer(const Config& a, const Config& b) {
     return a.clipSeconds != b.clipSeconds || a.fps != b.fps || a.maxHeight != b.maxHeight || a.quality != b.quality ||
-           a.monitor != b.monitor || a.audio != b.audio || a.encoder != b.encoder;
+           a.monitor != b.monitor || a.audio != b.audio || a.encoder != b.encoder || a.hdrWhiteNits != b.hdrWhiteNits;
 }
 
 // Registers the clip hotkey from g.cfg; returns a warning if it's taken.

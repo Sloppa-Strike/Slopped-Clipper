@@ -1,6 +1,7 @@
 #include "video_pipeline.h"
 
-#include <dxgi1_5.h>
+#include <d3dcompiler.h>
+#include <dxgi1_6.h>
 
 #include <algorithm>
 #include <iterator>
@@ -51,6 +52,61 @@ std::vector<OutputCandidate> EnumerateOutputs() {
 
 int EvenDown(int v) { return std::max(2, v & ~1); }
 
+// Windows' "SDR content brightness" for an HDR display, in nits (0 if unknown).
+float QuerySdrWhiteNits(const std::wstring& gdiName) {
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return 0;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return 0;
+    for (UINT32 i = 0; i < np; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = sizeof(src);
+        src.header.adapterId = paths[i].sourceInfo.adapterId;
+        src.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || gdiName != src.viewGdiDeviceName) continue;
+        struct {
+            DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            ULONG SDRWhiteLevel;  // 1000 = 80 nits
+        } wl{};
+        wl.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(11);  // GET_SDR_WHITE_LEVEL
+        wl.header.size = sizeof(wl);
+        wl.header.adapterId = paths[i].targetInfo.adapterId;
+        wl.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS) return wl.SDRWhiteLevel / 1000.f * 80.f;
+    }
+    return 0;
+}
+
+// scRGB (linear BT.709, 1.0 = 80 nits) -> SDR sRGB. SDR white maps to 1.0; anything brighter
+// (HDR highlights) is rolled off smoothly above `knee` instead of clipping, keeping hue (maxRGB).
+const char kTonemapHlsl[] = R"(
+cbuffer Params : register(b0) { float scale; float knee; float2 pad; };
+Texture2D<float4> src : register(t0);
+
+float4 VS(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float3 SrgbEncode(float3 c) {
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    return lerp(hi, lo, step(c, 0.0031308));
+}
+
+float4 PS(float4 pos : SV_Position) : SV_Target {
+    float3 c = max(src.Load(int3(pos.xy, 0)).rgb, 0) * scale;  // negatives = outside BT.709 gamut
+    float m = max(c.r, max(c.g, c.b));
+    if (m > knee) {
+        float r = 1 - knee;
+        c *= (knee + r * (1 - exp(-(m - knee) / r))) / m;
+    }
+    return float4(SrgbEncode(saturate(c)), 1);
+}
+)";
+
 }  // namespace
 
 std::vector<std::wstring> ListMonitors() {
@@ -85,6 +141,8 @@ bool VideoPipeline::Init(const Config& cfg, std::string& err) {
     }
     const size_t idx = std::min<size_t>(static_cast<size_t>(cfg.monitor), outputs.size() - 1);
     adapter_ = outputs[idx].adapter;
+    gdiName_ = outputs[idx].desc.DeviceName;
+    configWhiteNits_ = static_cast<float>(cfg.hdrWhiteNits);
     if (FAILED(outputs[idx].output.As(&output_))) {
         err = "IDXGIOutput1 unavailable (Windows 8+ required).";
         return false;
@@ -175,12 +233,21 @@ bool VideoPipeline::CreateDuplication(std::string& err) {
     dup_.Reset();
     HRESULT hr = E_FAIL;
 
-    // DuplicateOutput1 handles HDR/high bit depth desktops by converting to the format we ask for.
-    // It requires per-monitor DPI awareness, which main() sets.
+    // HDR desktop? Then duplicate as FP16 scRGB and tone-map ourselves; asking for 8-bit makes
+    // Windows convert without any tone mapping, which looks blown out.
+    bool wantHdr = false;
+    if (!hdrBroken_) {
+        ComPtr<IDXGIOutput6> out6;
+        DXGI_OUTPUT_DESC1 d1{};
+        if (SUCCEEDED(output_.As(&out6)) && SUCCEEDED(out6->GetDesc1(&d1)))
+            wantHdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    }
+
+    // DuplicateOutput1 converts to the format we ask for. Needs per-monitor DPI awareness (set in main).
     ComPtr<IDXGIOutput5> out5;
     if (SUCCEEDED(output_.As(&out5))) {
-        const DXGI_FORMAT fmts[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
-        hr = out5->DuplicateOutput1(device_.Get(), 0, 1, fmts, &dup_);
+        const DXGI_FORMAT fmt = wantHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+        hr = out5->DuplicateOutput1(device_.Get(), 0, 1, &fmt, &dup_);
     }
     if (FAILED(hr)) hr = output_->DuplicateOutput(device_.Get(), &dup_);
     if (FAILED(hr)) {
@@ -192,16 +259,99 @@ bool VideoPipeline::CreateDuplication(std::string& err) {
 
     DXGI_OUTDUPL_DESC dd{};
     dup_->GetDesc(&dd);
+    const bool hdr = dd.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const bool hdrChanged = hdr != hdr_;
+    hdr_ = hdr;
+    if (hdrChanged || inW_ == 0) Log("Desktop is %s", hdr_ ? "HDR: capturing FP16 and tone-mapping to SDR" : "SDR");
     if (inW_ == 0) {
         inW_ = dd.ModeDesc.Width;
         inH_ = dd.ModeDesc.Height;
-    } else if (dd.ModeDesc.Width != inW_ || dd.ModeDesc.Height != inH_) {
-        Log("Desktop resolution changed to %ux%u, rebuilding input", dd.ModeDesc.Width, dd.ModeDesc.Height);
+    } else if (dd.ModeDesc.Width != inW_ || dd.ModeDesc.Height != inH_ || hdrChanged) {
+        Log("Desktop changed to %ux%u, rebuilding input", dd.ModeDesc.Width, dd.ModeDesc.Height);
         if (!CreateInputResources(dd.ModeDesc.Width, dd.ModeDesc.Height, err)) return false;
     }
+    if (hdr_) RefreshSdrWhite(true);
     if (dd.Rotation != DXGI_MODE_ROTATION_IDENTITY && dd.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED)
         Log("Warning: rotated display (%d) is captured unrotated", static_cast<int>(dd.Rotation));
     return true;
+}
+
+bool VideoPipeline::CreateTonemapper(std::string& err) {
+    if (vs_ && ps_ && cb_) return true;
+    using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
+                                       UINT, UINT, ID3DBlob**, ID3DBlob**);
+    static CompileFn compile = [] {
+        HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");  // ships with Windows 10+
+        return m ? reinterpret_cast<CompileFn>(reinterpret_cast<void*>(GetProcAddress(m, "D3DCompile"))) : nullptr;
+    }();
+    if (!compile) {
+        err = "d3dcompiler_47.dll not found";
+        return false;
+    }
+    ComPtr<ID3DBlob> vsb, psb, errs;
+    HRESULT hr = compile(kTonemapHlsl, sizeof(kTonemapHlsl) - 1, "tonemap", nullptr, nullptr, "VS", "vs_4_0",
+                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vsb, &errs);
+    if (SUCCEEDED(hr))
+        hr = compile(kTonemapHlsl, sizeof(kTonemapHlsl) - 1, "tonemap", nullptr, nullptr, "PS", "ps_4_0",
+                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &psb, &errs);
+    if (FAILED(hr)) {
+        err = "shader compile failed " + HrStr(hr);
+        if (errs) err += ": " + std::string(static_cast<const char*>(errs->GetBufferPointer()), errs->GetBufferSize());
+        return false;
+    }
+    if (FAILED(hr = device_->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs_)) ||
+        FAILED(hr = device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_))) {
+        err = "Create shader failed " + HrStr(hr);
+        return false;
+    }
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(hr = device_->CreateBuffer(&bd, nullptr, &cb_))) {
+        err = "CreateBuffer failed " + HrStr(hr);
+        return false;
+    }
+    RefreshSdrWhite(true);
+    return true;
+}
+
+void VideoPipeline::RefreshSdrWhite(bool force) {
+    const int64_t now = NowUs();
+    if (!force && now - lastWhiteQueryUs_ < 2'000'000) return;
+    lastWhiteQueryUs_ = now;
+    float nits = configWhiteNits_ > 0 ? configWhiteNits_ : QuerySdrWhiteNits(gdiName_);
+    if (nits < 40.f) nits = 200.f;  // query failed: a typical SDR brightness setting
+    if (!cb_) return;
+    if (!force && nits == sdrWhiteNits_) return;
+    if (nits != sdrWhiteNits_ || !loggedWhite_)
+        Log("HDR tone mapping: SDR white = %.0f nits%s", nits, configWhiteNits_ > 0 ? " (from settings)" : "");
+    loggedWhite_ = true;
+    sdrWhiteNits_ = nits;
+    const float params[4] = {80.f / nits, 0.9f, 0, 0};  // knee: keep UI whites ~white, roll off highlights
+    context_->UpdateSubresource(cb_.Get(), 0, nullptr, params, 0, 0);
+}
+
+void VideoPipeline::Tonemap() {
+    ID3D11RenderTargetView* rtv = latestRtv_.Get();
+    ID3D11ShaderResourceView* srv = hdrSrv_.Get();
+    ID3D11Buffer* cb = cb_.Get();
+    const D3D11_VIEWPORT vp = {0, 0, static_cast<float>(inW_), static_cast<float>(inH_), 0, 1};
+    context_->OMSetRenderTargets(1, &rtv, nullptr);
+    context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context_->OMSetDepthStencilState(nullptr, 0);
+    context_->RSSetState(nullptr);
+    context_->RSSetViewports(1, &vp);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(vs_.Get(), nullptr, 0);
+    context_->PSSetShader(ps_.Get(), nullptr, 0);
+    context_->PSSetShaderResources(0, 1, &srv);
+    context_->PSSetConstantBuffers(0, 1, &cb);
+    context_->Draw(3, 0);
+    ID3D11ShaderResourceView* none = nullptr;
+    context_->PSSetShaderResources(0, 1, &none);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
 bool VideoPipeline::CreateInputResources(UINT w, UINT h, std::string& err) {
@@ -209,7 +359,10 @@ bool VideoPipeline::CreateInputResources(UINT w, UINT h, std::string& err) {
     vp_.Reset();
     vpEnum_.Reset();
     outViews_.clear();
+    latestRtv_.Reset();
     latest_.Reset();
+    hdrSrv_.Reset();
+    hdrTex_.Reset();
     inW_ = w;
     inH_ = h;
 
@@ -227,11 +380,30 @@ bool VideoPipeline::CreateInputResources(UINT w, UINT h, std::string& err) {
         err = "CreateTexture2D(latest) failed " + HrStr(hr);
         return false;
     }
-    {
-        ComPtr<ID3D11RenderTargetView> rtv;
-        if (SUCCEEDED(device_->CreateRenderTargetView(latest_.Get(), nullptr, &rtv))) {
-            const float black[4] = {0, 0, 0, 1};
-            context_->ClearRenderTargetView(rtv.Get(), black);
+    if (SUCCEEDED(device_->CreateRenderTargetView(latest_.Get(), nullptr, &latestRtv_))) {
+        const float black[4] = {0, 0, 0, 1};
+        context_->ClearRenderTargetView(latestRtv_.Get(), black);
+    }
+
+    if (hdr_) {
+        std::string terr;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(hr = device_->CreateTexture2D(&td, nullptr, &hdrTex_)))
+            terr = "CreateTexture2D(fp16) failed " + HrStr(hr);
+        else if (FAILED(hr = device_->CreateShaderResourceView(hdrTex_.Get(), nullptr, &hdrSrv_)))
+            terr = "CreateShaderResourceView failed " + HrStr(hr);
+        else if (!latestRtv_)
+            terr = "no render target view";
+        else
+            CreateTonemapper(terr);
+        if (!terr.empty()) {
+            // Fall back to Windows' 8-bit conversion rather than failing the whole capture.
+            Log("HDR tone mapping unavailable (%s); capturing 8-bit instead", terr.c_str());
+            hdrBroken_ = true;
+            hdrTex_.Reset();
+            hdrSrv_.Reset();
+            dup_.Reset();  // AcquireFrame re-duplicates as BGRA
         }
     }
 
@@ -360,8 +532,15 @@ void VideoPipeline::AcquireFrame() {
         if (SUCCEEDED(res.As(&tex))) {
             D3D11_TEXTURE2D_DESC d{};
             tex->GetDesc(&d);
-            if (d.Width == inW_ && d.Height == inH_ && d.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
-                context_->CopyResource(latest_.Get(), tex.Get());
+            if (d.Width == inW_ && d.Height == inH_) {
+                if (hdr_ && hdrTex_ && d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                    RefreshSdrWhite(false);  // follows the Windows brightness slider
+                    context_->CopyResource(hdrTex_.Get(), tex.Get());
+                    Tonemap();
+                } else if (!hdr_ && d.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+                    context_->CopyResource(latest_.Get(), tex.Get());
+                }
+            }
         }
     }
     dup_->ReleaseFrame();

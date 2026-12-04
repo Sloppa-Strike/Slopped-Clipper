@@ -34,6 +34,7 @@ Settings are stored in `clipper.ini` next to the exe. Changing the length, FPS, 
 | `[clip] quality` | 75 | 10–100, mapped to NVENC constant quality (75 → `-cq 24`) |
 | `[capture] monitor` | 0 | 0 = primary |
 | `[capture] audio` | 1 | Desktop audio |
+| `[capture] hdr_white_nits` | 0 | HDR monitors only. 0 = follow Windows' "SDR content brightness". Raise it if clips look too bright, lower it if too dark |
 | `[encoder] codec` | h264_nvenc | `hevc_nvenc`, `av1_nvenc` (RTX 40+) |
 | `[output] folder` | `%USERPROFILE%\Videos\Slopped Clips` | Environment variables are expanded |
 | `[output] overlay` | 1 | Popup after saving; excluded from capture (Windows 10 2004+) |
@@ -71,6 +72,7 @@ WASAPI loopback (+ silent keep-alive stream) ──swresample──► AAC ─�
                                                                                               remux to MP4 (no re-encode)
 ```
 
+- On an HDR desktop, frames are duplicated as FP16 scRGB and tone-mapped on the GPU: scaled so Windows' SDR white becomes 1.0, highlights rolled off, then sRGB-encoded. Asking Windows for 8-bit instead clips everything above 80 nits, which is what made clips look blown out.
 - The encode loop runs at a fixed rate and reuses the last desktop frame when nothing has changed. Timestamps come from QPC, so dropped frames don't cause drift.
 - GOP is 1 s with no B-frames, so a clip starts at most 1 s before the requested length.
 - Audio uses process loopback in exclude mode (everything except the clipper's process tree), which follows the default output device automatically. On older Windows it falls back to endpoint loopback plus a silent keep-alive stream.

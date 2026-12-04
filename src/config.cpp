@@ -27,6 +27,9 @@ const wchar_t kDefaultIni[] =
     L"monitor=0\r\n"
     L"; 1 = record desktop audio (whatever plays on the default output device).\r\n"
     L"audio=1\r\n"
+    L"; HDR monitors only: brightness (nits) that becomes white in the SDR clip. 0 = use Windows'\r\n"
+    L"; \"SDR content brightness\" setting. Raise it if clips look too bright, lower it if too dark.\r\n"
+    L"hdr_white_nits=0\r\n"
     L"\r\n"
     L"[encoder]\r\n"
     L"; h264_nvenc, hevc_nvenc or av1_nvenc (av1 needs an RTX 40 series or newer).\r\n"
@@ -174,6 +177,7 @@ bool SaveConfig(const std::wstring& path, const Config& c) {
     ok &= put(L"clip", L"quality", num(c.quality));
     ok &= put(L"capture", L"monitor", num(c.monitor));
     ok &= put(L"capture", L"audio", num(c.audio));
+    ok &= put(L"capture", L"hdr_white_nits", num(c.hdrWhiteNits));
     ok &= put(L"encoder", L"codec", c.encoder);
     ok &= put(L"output", L"folder", c.folder);
     ok &= put(L"output", L"overlay", num(c.overlay));
@@ -205,6 +209,7 @@ Config LoadConfig(const std::wstring& path, std::wstring& warning) {
     c.quality = ReadInt(path, L"clip", L"quality", 75, 10, 100);
     c.monitor = ReadInt(path, L"capture", L"monitor", 0, 0, 16);
     c.audio = ReadInt(path, L"capture", L"audio", 1, 0, 1) != 0;
+    c.hdrWhiteNits = ReadInt(path, L"capture", L"hdr_white_nits", 0, 0, 1000);
     c.encoder = Trim(ReadStr(path, L"encoder", L"codec", L"h264_nvenc"));
     if (c.encoder.empty()) c.encoder = L"h264_nvenc";
     c.folder = Expand(Trim(ReadStr(path, L"output", L"folder", L"%USERPROFILE%\\Videos\\Slopped Clips")));

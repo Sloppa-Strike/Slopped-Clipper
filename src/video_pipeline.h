@@ -38,6 +38,9 @@ public:
 
 private:
     bool CreateDuplication(std::string& err);
+    bool CreateTonemapper(std::string& err);
+    void Tonemap();
+    void RefreshSdrWhite(bool force);
     bool CreateInputResources(UINT w, UINT h, std::string& err);
     bool CreateEncoder(const Config& cfg, std::string& err);
     void AcquireFrame();
@@ -45,6 +48,21 @@ private:
     ID3D11VideoProcessorOutputView* OutputViewFor(ID3D11Texture2D* tex, UINT slice);
 
     int fps_ = 60;
+    std::wstring gdiName_;  // \\.\DISPLAYn, for the SDR white level lookup
+
+    // HDR desktops are duplicated as FP16 scRGB and tone-mapped to SDR sRGB on the GPU.
+    bool hdr_ = false;
+    bool hdrBroken_ = false;      // tonemapper failed to build; use Windows' own 8-bit conversion
+    float sdrWhiteNits_ = 80.f;   // Windows "SDR content brightness"
+    float configWhiteNits_ = 0.f; // 0 = follow Windows
+    int64_t lastWhiteQueryUs_ = 0;
+    bool loggedWhite_ = false;
+    ComPtr<ID3D11Texture2D> hdrTex_;
+    ComPtr<ID3D11ShaderResourceView> hdrSrv_;
+    ComPtr<ID3D11RenderTargetView> latestRtv_;
+    ComPtr<ID3D11VertexShader> vs_;
+    ComPtr<ID3D11PixelShader> ps_;
+    ComPtr<ID3D11Buffer> cb_;
     int64_t startUs_ = 0;
 
     ComPtr<IDXGIAdapter1> adapter_;
