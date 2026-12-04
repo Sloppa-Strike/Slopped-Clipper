@@ -2,10 +2,13 @@
 
 #include "common.h"
 #include "config.h"
+#include "notify.h"
 #include "recorder.h"
+#include "settings_window.h"
 
 #include <shellapi.h>
 
+#include <cstring>
 #include <memory>
 
 using namespace sc;
@@ -19,7 +22,8 @@ constexpr UINT kTrayId = 1;
 enum MenuId : UINT {
     ID_SAVE = 100,
     ID_OPEN_FOLDER,
-    ID_EDIT_SETTINGS,
+    ID_SETTINGS,
+    ID_EDIT_INI,
     ID_RELOAD,
     ID_OPEN_LOG,
     ID_EXIT,
@@ -77,36 +81,65 @@ void RemoveTrayIcon() {
     Shell_NotifyIconW(NIM_DELETE, &nid);
 }
 
-void ApplyConfig() {
-    std::wstring cfgWarn;
-    g.cfg = LoadConfig(ConfigPath(), cfgWarn);
-    Log("Config: %d s, %d fps, max %dp, quality %d, monitor %d, audio %d, %s, hotkey %s, folder %s", g.cfg.clipSeconds,
-        g.cfg.fps, g.cfg.maxHeight, g.cfg.quality, g.cfg.monitor, g.cfg.audio ? 1 : 0, ToUtf8(g.cfg.encoder).c_str(),
-        ToUtf8(g.cfg.hotkeyText).c_str(), ToUtf8(g.cfg.folder).c_str());
+bool CaptureSettingsDiffer(const Config& a, const Config& b) {
+    return a.clipSeconds != b.clipSeconds || a.fps != b.fps || a.maxHeight != b.maxHeight || a.quality != b.quality ||
+           a.monitor != b.monitor || a.audio != b.audio || a.encoder != b.encoder;
+}
 
+// Registers the clip hotkey from g.cfg; returns a warning if it's taken.
+std::wstring RegisterClipHotkey() {
     UnregisterHotKey(g.hwnd, kHotkeyId);
     g.hotkeyOk = RegisterHotKey(g.hwnd, kHotkeyId, g.cfg.hotkeyMods | MOD_NOREPEAT, g.cfg.hotkeyVk) != 0;
-    if (!g.hotkeyOk) {
-        Log("RegisterHotKey(%s) failed: %lu", ToUtf8(g.cfg.hotkeyText).c_str(), GetLastError());
-        cfgWarn += (cfgWarn.empty() ? L"" : L"\n") + g.cfg.hotkeyText +
-                   L" is already taken by another app. Pick another key in Settings.";
-    }
+    if (g.hotkeyOk) return {};
+    Log("RegisterHotKey(%s) failed: %lu", ToUtf8(g.cfg.hotkeyText).c_str(), GetLastError());
+    return g.cfg.hotkeyText + L" is already taken by another app. Pick another key in Settings.";
+}
 
+// Applies g.cfg. The recorder (and its buffer) only restarts if a capture setting changed.
+void ApplyConfig(bool restartRecorder, bool startup) {
+    Log("Config: %d s, %d fps, max %dp, quality %d, monitor %d, audio %d, %s, hotkey %s, folder %s, overlay %d, "
+        "toast %d, sound %d", g.cfg.clipSeconds, g.cfg.fps, g.cfg.maxHeight, g.cfg.quality, g.cfg.monitor,
+        g.cfg.audio ? 1 : 0, ToUtf8(g.cfg.encoder).c_str(), ToUtf8(g.cfg.hotkeyText).c_str(),
+        ToUtf8(g.cfg.folder).c_str(), g.cfg.overlay ? 1 : 0, g.cfg.toast ? 1 : 0, g.cfg.sound ? 1 : 0);
+
+    std::wstring warn = RegisterClipHotkey();
     std::wstring recErr;
-    const bool ok = g.recorder.Start(g.cfg, recErr);
+    bool ok = true;
+    if (restartRecorder) ok = g.recorder.Start(g.cfg, recErr);
     UpdateTip();
 
     if (!ok) {
         Balloon(L"Slopped Clipper isn't recording", recErr, NIIF_ERROR, true);
-    } else if (!recErr.empty() || !cfgWarn.empty()) {
-        std::wstring msg = recErr;
-        if (!cfgWarn.empty()) msg += (msg.empty() ? L"" : L"\n") + cfgWarn;
-        Balloon(L"Slopped Clipper", msg, NIIF_WARNING, false);
-    } else if (g.cfg.notify) {
+        return;
+    }
+    if (!recErr.empty()) warn = recErr + (warn.empty() ? L"" : L"\n" + warn);
+    if (!warn.empty()) {
+        Balloon(L"Slopped Clipper", warn, NIIF_WARNING, false);
+    } else if (startup && g.cfg.toast) {
         Balloon(L"Slopped Clipper is recording",
                 L"Press " + g.cfg.hotkeyText + L" to save the last " + std::to_wstring(g.cfg.clipSeconds) + L" seconds.",
                 NIIF_INFO, false);
     }
+}
+
+void LoadAndApplyConfig(bool startup) {
+    std::wstring cfgWarn;
+    g.cfg = LoadConfig(ConfigPath(), cfgWarn);
+    if (!cfgWarn.empty()) Balloon(L"Slopped Clipper", cfgWarn, NIIF_WARNING, false);
+    ApplyConfig(true, startup);
+}
+
+void ShowSettings() {
+    UnregisterHotKey(g.hwnd, kHotkeyId);  // let the hotkey field capture the current combo
+    OpenSettings(
+        g.cfg,
+        [](const Config& c) {
+            const bool restart = CaptureSettingsDiffer(g.cfg, c) || !g.recorder.Running();
+            g.cfg = c;
+            if (!SaveConfig(ConfigPath(), c)) Balloon(L"Slopped Clipper", L"Couldn't write clipper.ini", NIIF_WARNING, false);
+            ApplyConfig(restart, false);
+        },
+        [] { RegisterClipHotkey(); });
 }
 
 void OpenFolder() {
@@ -120,8 +153,11 @@ void ShowMenu() {
     AppendMenuW(m, MF_STRING | (g.recorder.Running() ? 0 : MF_GRAYED), ID_SAVE, save.c_str());
     AppendMenuW(m, MF_STRING, ID_OPEN_FOLDER, L"Open clips folder");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, ID_EDIT_SETTINGS, L"Edit settings...");
-    AppendMenuW(m, MF_STRING, ID_RELOAD, L"Reload settings");
+    AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings...");
+    HMENU adv = CreatePopupMenu();
+    AppendMenuW(adv, MF_STRING, ID_EDIT_INI, L"Edit clipper.ini");
+    AppendMenuW(adv, MF_STRING, ID_RELOAD, L"Reload clipper.ini");
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(adv), L"Advanced");
     AppendMenuW(m, MF_STRING, ID_OPEN_LOG, L"Open log");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit");
@@ -141,7 +177,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_HOTKEY:
-        if (wp == kHotkeyId) g.recorder.SaveClip(hwnd);
+        if (wp == kHotkeyId) g.recorder.SaveClip(hwnd, g.cfg.folder);
         return 0;
 
     case WM_APP_CLIP_DONE: {
@@ -150,10 +186,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g.lastClip = *text;
             const size_t slash = text->find_last_of(L'\\');
             const std::wstring name = slash == std::wstring::npos ? *text : text->substr(slash + 1);
-            if (g.cfg.notify) Balloon(L"Clip saved", name, NIIF_INFO, g.cfg.sound);
-            else if (g.cfg.sound) MessageBeep(MB_OK);
+            if (g.cfg.overlay) ShowOverlay(L"\u2714  Clip saved  -  last " + std::to_wstring(g.cfg.clipSeconds) + L" s", false);
+            if (g.cfg.toast) Balloon(L"Clip saved", name, NIIF_INFO, false);
+            if (g.cfg.sound) PlayClipSound(g.cfg.soundFile);
         } else {
-            Balloon(L"Clip failed", *text, NIIF_ERROR, true);
+            ShowOverlay(L"Clip failed - see tray notification", true);
+            Balloon(L"Clip failed", *text, NIIF_ERROR, false);
         }
         return 0;
     }
@@ -165,7 +203,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ShowMenu();
             break;
         case WM_LBUTTONDBLCLK:
-            OpenFolder();
+            ShowSettings();
             break;
         case NIN_BALLOONUSERCLICK:
             if (!g.lastClip.empty()) {
@@ -179,16 +217,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case ID_SAVE:
-            g.recorder.SaveClip(hwnd);
+            g.recorder.SaveClip(hwnd, g.cfg.folder);
             break;
         case ID_OPEN_FOLDER:
             OpenFolder();
             break;
-        case ID_EDIT_SETTINGS:
+        case ID_SETTINGS:
+            ShowSettings();
+            break;
+        case ID_EDIT_INI:
             ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ConfigPath() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
             break;
         case ID_RELOAD:
-            ApplyConfig();
+            LoadAndApplyConfig(false);
             break;
         case ID_OPEN_LOG:
             ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + ExeDir() + L"\\clipper.log\"").c_str(), nullptr,
@@ -242,10 +283,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     g.taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
 
     AddTrayIcon();
-    ApplyConfig();
+    LoadAndApplyConfig(true);
+    if (strstr(GetCommandLineA(), "--settings")) ShowSettings();  // e.g. from a shortcut
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (HWND s = SettingsHwnd(); s && IsDialogMessageW(s, &msg)) continue;  // Tab / Enter / Esc
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

@@ -11,18 +11,20 @@ A lightweight background clipper for Windows. It works like Discord Clips or Sha
 - Records desktop audio (WASAPI loopback of the default output) as AAC.
 - Keeps the buffer in RAM: roughly 100–150 MB for 30 s at 1080p60.
 - Saves with a hotkey (default **Alt+C**) without re-encoding, so saving is instant.
-- Runs from the tray icon: save, open the clips folder, edit or reload settings, open the log.
+- Has a settings window: double-click the tray icon, or right-click → Settings.
+- After a save, it can show a small popup that closes itself after 2 s. The popup is hidden from capture, so it never shows up in clips.
+- It can play a custom `.wav` (or the Windows default sound) when a clip is saved. The clipper's own audio is excluded from capture through process loopback, so the sound never ends up in your clips either.
 
 Not done yet: microphone, window-only capture, cursor capture, AMD/Intel encoders, and an in-app clip trimmer.
 
 ## Use
 
 1. Download `SloppedClipper-win64` from the latest [Actions](../../actions) run, or build it yourself (below).
-2. Run `SloppedClipper.exe`. It goes to the tray and starts recording.
-3. Press **Alt+C** to save. A notification pops up, and clicking it shows the file in Explorer.
+2. Run `SloppedClipper.exe`. It goes to the tray and starts recording. Run `SloppedClipper.exe --settings` to open the settings window straight away.
+3. Press **Alt+C** to save.
 4. Clips go to `%USERPROFILE%\Videos\Slopped Clips` by default.
 
-Settings are in `clipper.ini`, which is created next to the exe on first run. After editing it, choose **Reload settings** in the tray menu.
+Settings are stored in `clipper.ini` next to the exe. Changing the length, FPS, resolution, quality, monitor, encoder or audio restarts the buffer. The other settings apply immediately and keep the buffer. If you edit the file by hand, use tray → Advanced → Reload clipper.ini.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -34,7 +36,9 @@ Settings are in `clipper.ini`, which is created next to the exe on first run. Af
 | `[capture] audio` | 1 | Desktop audio |
 | `[encoder] codec` | h264_nvenc | `hevc_nvenc`, `av1_nvenc` (RTX 40+) |
 | `[output] folder` | `%USERPROFILE%\Videos\Slopped Clips` | Environment variables are expanded |
-| `[output] notify` / `sound` | 1 / 1 | |
+| `[output] overlay` | 1 | Popup after saving; excluded from capture (Windows 10 2004+) |
+| `[output] toast` | 0 | Windows notification; **does** appear in recordings |
+| `[output] sound` / `sound_file` | 1 / empty | `.wav` file; empty = Windows Asterisk sound |
 | `[hotkey] save` | Alt+C | For example `Ctrl+Shift+F9` or `Alt+PrintScreen` |
 
 ### Games and fullscreen
@@ -69,6 +73,7 @@ WASAPI loopback (+ silent keep-alive stream) ──swresample──► AAC ─�
 
 - The encode loop runs at a fixed rate and reuses the last desktop frame when nothing has changed. Timestamps come from QPC, so dropped frames don't cause drift.
 - GOP is 1 s with no B-frames, so a clip starts at most 1 s before the requested length.
+- Audio uses process loopback in exclude mode (everything except the clipper's process tree), which follows the default output device automatically. On older Windows it falls back to endpoint loopback plus a silent keep-alive stream.
 - Audio timestamps come from WASAPI's QPC stamps. Gaps (device switch, driver hiccup) are filled with silence, and clock drift is re-anchored, so audio stays in sync over long sessions.
 
 ## License

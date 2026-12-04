@@ -6,15 +6,21 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 
+extern "C" {
+#include <libavutil/samplefmt.h>
+}
+
 struct AVAudioFifo;
 struct AVCodecContext;
 struct SwrContext;
 
 namespace sc {
 
-// WASAPI loopback of the default output device -> 48 kHz stereo AAC.
-// A silent render stream is kept running on the same device so loopback keeps
-// delivering packets (and timestamps) even when nothing is playing.
+// Desktop audio -> 48 kHz stereo AAC.
+// Preferred source is process loopback that EXCLUDES our own process tree (Windows 10 2004+),
+// so the clipper's save sound never ends up in clips. Fallback is plain endpoint loopback of
+// the default output, with a silent render stream to keep packets flowing.
+// Silence gaps in either mode are filled from QPC timestamps.
 // All methods run on the audio thread, which must have COM initialized.
 class AudioPipeline {
 public:
@@ -29,6 +35,9 @@ public:
 
 private:
     bool OpenDevice(std::string& err);
+    bool OpenProcessLoopback(std::string& err);
+    bool OpenEndpointLoopback(std::string& err);
+    bool SetupResampler(int rate, int channels, int blockAlign, AVSampleFormat fmt, uint64_t mask, std::string& err);
     void CloseDevice();
     void Feed(const uint8_t* data, UINT32 frames, bool silent);
     void FeedSilence(int64_t inFrames);
@@ -45,6 +54,9 @@ private:
     int inChannels_ = 0;
     int inBlockAlign_ = 0;
     int64_t lastReopenUs_ = 0;
+    bool processMode_ = false;          // process loopback (excludes our own audio)
+    bool processModeUnavailable_ = false;
+    HANDLE captureEvent_ = nullptr;     // required by process loopback's event-callback mode
 
     // Timing: anchorUs_ is the NowUs() time of output sample 0. inFramesSinceAnchor_
     // counts device frames consumed so we can detect gaps against WASAPI's QPC stamps.

@@ -34,13 +34,18 @@ const wchar_t kDefaultIni[] =
     L"\r\n"
     L"[output]\r\n"
     L"folder=%USERPROFILE%\\Videos\\Slopped Clips\r\n"
-    L"; Tray notification after a clip is saved.\r\n"
-    L"notify=1\r\n"
+    L"; On-screen popup after saving. It is hidden from recordings and closes by itself.\r\n"
+    L"overlay=1\r\n"
+    L"; Windows notification after saving (these DO show up in recordings).\r\n"
+    L"toast=0\r\n"
     L"sound=1\r\n"
+    L"; Custom .wav to play on save. Empty = Windows default. Never recorded into clips.\r\n"
+    L"sound_file=\r\n"
     L"\r\n"
     L"[hotkey]\r\n"
-    L"; Modifiers: Ctrl, Alt, Shift, Win. Keys: A-Z, 0-9, F1-F24, PrintScreen, Insert, Home,\r\n"
-    L"; End, PageUp, PageDown, Pause, ScrollLock, Num0-Num9.\r\n"
+    L"; Modifiers: Ctrl, Alt, Shift, Win. Keys: A-Z, 0-9, F1-F24, PrintScreen, Insert, Delete,\r\n"
+    L"; Home, End, PageUp, PageDown, Pause, ScrollLock, Space, Up, Down, Left, Right, Num0-Num9,\r\n"
+    L"; or a virtual-key code like 0xC0.\r\n"
     L"save=Alt+C\r\n";
 
 std::wstring ReadStr(const std::wstring& path, const wchar_t* sec, const wchar_t* key, const wchar_t* def) {
@@ -74,6 +79,17 @@ std::wstring Lower(std::wstring s) {
     for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
     return s;
 }
+
+struct NamedKey {
+    UINT vk;
+    const wchar_t* name;
+};
+const NamedKey kNamedKeys[] = {
+    {VK_SNAPSHOT, L"PrintScreen"}, {VK_INSERT, L"Insert"}, {VK_DELETE, L"Delete"}, {VK_HOME, L"Home"},
+    {VK_END, L"End"},              {VK_PRIOR, L"PageUp"},  {VK_NEXT, L"PageDown"}, {VK_PAUSE, L"Pause"},
+    {VK_SCROLL, L"ScrollLock"},    {VK_SPACE, L"Space"},   {VK_UP, L"Up"},         {VK_DOWN, L"Down"},
+    {VK_LEFT, L"Left"},            {VK_RIGHT, L"Right"},
+};
 
 }  // namespace
 
@@ -114,27 +130,59 @@ bool ParseHotkey(const std::wstring& text, UINT& mods, UINT& vk) {
             vk = VK_F1 + (n - 1);
         } else if (p.size() == 4 && p.compare(0, 3, L"num") == 0 && iswdigit(p[3])) {
             vk = VK_NUMPAD0 + (p[3] - L'0');
-        } else if (p == L"printscreen" || p == L"prtsc") {
+        } else if (p.size() > 2 && p.compare(0, 2, L"0x") == 0) {
+            vk = static_cast<UINT>(wcstoul(p.c_str() + 2, nullptr, 16));
+            if (vk == 0 || vk > 0xFE) return false;
+        } else if (p == L"prtsc") {
             vk = VK_SNAPSHOT;
-        } else if (p == L"insert") {
-            vk = VK_INSERT;
-        } else if (p == L"home") {
-            vk = VK_HOME;
-        } else if (p == L"end") {
-            vk = VK_END;
-        } else if (p == L"pageup") {
-            vk = VK_PRIOR;
-        } else if (p == L"pagedown") {
-            vk = VK_NEXT;
-        } else if (p == L"pause") {
-            vk = VK_PAUSE;
-        } else if (p == L"scrolllock") {
-            vk = VK_SCROLL;
         } else {
-            return false;
+            for (const auto& nk : kNamedKeys)
+                if (p == Lower(nk.name)) vk = nk.vk;
+            if (!vk) return false;
         }
     }
     return vk != 0;
+}
+
+std::wstring HotkeyToText(UINT mods, UINT vk) {
+    std::wstring s;
+    if (mods & MOD_CONTROL) s += L"Ctrl+";
+    if (mods & MOD_ALT) s += L"Alt+";
+    if (mods & MOD_SHIFT) s += L"Shift+";
+    if (mods & MOD_WIN) s += L"Win+";
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return s + static_cast<wchar_t>(vk);
+    if (vk >= VK_F1 && vk <= VK_F24) return s + L"F" + std::to_wstring(vk - VK_F1 + 1);
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return s + L"Num" + std::to_wstring(vk - VK_NUMPAD0);
+    for (const auto& nk : kNamedKeys)
+        if (nk.vk == vk) return s + nk.name;
+    wchar_t hex[8];
+    swprintf(hex, 8, L"0x%02X", vk);
+    return s + hex;
+}
+
+bool SaveConfig(const std::wstring& path, const Config& c) {
+    std::wstring warn;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) LoadConfig(path, warn);  // create commented file
+    const wchar_t* f = path.c_str();
+    auto put = [&](const wchar_t* sec, const wchar_t* key, const std::wstring& v) {
+        return WritePrivateProfileStringW(sec, key, v.c_str(), f) != 0;
+    };
+    auto num = [](int v) { return std::to_wstring(v); };
+    bool ok = put(L"clip", L"seconds", num(c.clipSeconds));
+    ok &= put(L"clip", L"fps", num(c.fps));
+    ok &= put(L"clip", L"max_height", num(c.maxHeight));
+    ok &= put(L"clip", L"quality", num(c.quality));
+    ok &= put(L"capture", L"monitor", num(c.monitor));
+    ok &= put(L"capture", L"audio", num(c.audio));
+    ok &= put(L"encoder", L"codec", c.encoder);
+    ok &= put(L"output", L"folder", c.folder);
+    ok &= put(L"output", L"overlay", num(c.overlay));
+    ok &= put(L"output", L"toast", num(c.toast));
+    ok &= put(L"output", L"sound", num(c.sound));
+    ok &= put(L"output", L"sound_file", c.soundFile);
+    ok &= put(L"hotkey", L"save", HotkeyToText(c.hotkeyMods, c.hotkeyVk));
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, f);  // flush the profile cache
+    return ok;
 }
 
 Config LoadConfig(const std::wstring& path, std::wstring& warning) {
@@ -161,8 +209,10 @@ Config LoadConfig(const std::wstring& path, std::wstring& warning) {
     if (c.encoder.empty()) c.encoder = L"h264_nvenc";
     c.folder = Expand(Trim(ReadStr(path, L"output", L"folder", L"%USERPROFILE%\\Videos\\Slopped Clips")));
     if (c.folder.empty()) c.folder = Expand(L"%USERPROFILE%\\Videos\\Slopped Clips");
-    c.notify = ReadInt(path, L"output", L"notify", 1, 0, 1) != 0;
+    c.overlay = ReadInt(path, L"output", L"overlay", 1, 0, 1) != 0;
+    c.toast = ReadInt(path, L"output", L"toast", 0, 0, 1) != 0;
     c.sound = ReadInt(path, L"output", L"sound", 1, 0, 1) != 0;
+    c.soundFile = Expand(Trim(ReadStr(path, L"output", L"sound_file", L"")));
 
     std::wstring hk = Trim(ReadStr(path, L"hotkey", L"save", L"Alt+C"));
     UINT mods = 0, vk = 0;

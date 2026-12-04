@@ -8,12 +8,16 @@
 #include <dxgi1_2.h>
 
 #include <map>
+#include <vector>
 #include <memory>
 
 struct AVBufferRef;
 struct AVCodecContext;
 
 namespace sc {
+
+// Human-readable monitor names in the same order the `monitor` setting indexes (primary first).
+std::vector<std::wstring> ListMonitors();
 
 // Desktop Duplication -> D3D11 VideoProcessor (BGRA -> NV12 + scale) -> NVENC.
 // Frames never leave the GPU. Everything here runs on one thread.

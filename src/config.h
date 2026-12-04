@@ -20,8 +20,10 @@ struct Config {
 
     // [output]
     std::wstring folder;    // expanded path
-    bool notify = true;     // tray balloon after a clip is saved
+    bool overlay = true;    // small on-screen popup, hidden from capture, auto-closes
+    bool toast = false;     // Windows notification (visible in recordings)
     bool sound = true;
+    std::wstring soundFile; // .wav; empty = Windows "Asterisk" sound
 
     // [hotkey]
     std::wstring hotkeyText = L"Alt+C";
@@ -35,7 +37,11 @@ std::wstring ConfigPath();
 // Invalid values are clamped; a bad hotkey string falls back to Alt+C and sets `warning`.
 Config LoadConfig(const std::wstring& path, std::wstring& warning);
 
+// Writes every setting back to the INI (comments in the file are preserved).
+bool SaveConfig(const std::wstring& path, const Config& c);
+
 bool ParseHotkey(const std::wstring& text, UINT& mods, UINT& vk);
+std::wstring HotkeyToText(UINT mods, UINT vk);
 
 // NVENC -cq value for a 10..100 quality percentage.
 int QualityToCq(int quality);

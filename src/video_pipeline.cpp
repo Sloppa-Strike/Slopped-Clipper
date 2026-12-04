@@ -53,6 +53,20 @@ int EvenDown(int v) { return std::max(2, v & ~1); }
 
 }  // namespace
 
+std::vector<std::wstring> ListMonitors() {
+    std::vector<std::wstring> names;
+    const auto outputs = EnumerateOutputs();
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        const RECT& r = outputs[i].desc.DesktopCoordinates;
+        std::wstring dev = outputs[i].desc.DeviceName;  // \\.\DISPLAY1
+        const size_t bs = dev.find_last_of(L'\\');
+        if (bs != std::wstring::npos) dev = dev.substr(bs + 1);
+        names.push_back(std::to_wstring(i + 1) + L": " + std::to_wstring(r.right - r.left) + L"x" +
+                        std::to_wstring(r.bottom - r.top) + L"  " + dev + (outputs[i].primary ? L"  (primary)" : L""));
+    }
+    return names;
+}
+
 VideoPipeline::~VideoPipeline() {
     outViews_.clear();
     if (enc_) avcodec_free_context(&enc_);

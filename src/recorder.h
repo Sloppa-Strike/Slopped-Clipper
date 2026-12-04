@@ -22,8 +22,8 @@ public:
     void Stop();
     bool Running() const { return running_; }
 
-    // Snapshots the buffer and writes the clip on a worker thread.
-    void SaveClip(HWND notifyWnd);
+    // Snapshots the buffer and writes the clip into `folder` on a worker thread.
+    void SaveClip(HWND notifyWnd, const std::wstring& folder);
 
 private:
     void VideoThread(std::string* initErr, HANDLE initDone);

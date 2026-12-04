@@ -151,7 +151,7 @@ void Recorder::AudioThread(std::string* initErr, HANDLE initDone) {
     if (SUCCEEDED(co)) CoUninitialize();
 }
 
-void Recorder::SaveClip(HWND notifyWnd) {
+void Recorder::SaveClip(HWND notifyWnd, const std::wstring& folder) {
     if (!running_) return;
 
     auto snap = std::make_shared<PacketRing::Snapshot>();
@@ -161,8 +161,8 @@ void Recorder::SaveClip(HWND notifyWnd) {
     }
 
     std::error_code ec;
-    std::filesystem::create_directories(cfg_.folder, ec);
-    const std::wstring path = MakeClipPath(cfg_.folder);
+    std::filesystem::create_directories(folder, ec);
+    const std::wstring path = MakeClipPath(folder);
     const StreamDesc v = videoDesc_;
     const StreamDesc a = audioDesc_;
     const double secs = (snap->video.back().tsUs - snap->video.front().tsUs) / 1e6;

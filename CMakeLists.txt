@@ -62,13 +62,15 @@ add_executable(SloppedClipper WIN32
     src/audio_pipeline.cpp src/audio_pipeline.h
     src/clip_writer.cpp src/clip_writer.h
     src/recorder.cpp src/recorder.h
+    src/notify.cpp src/notify.h
+    src/settings_window.cpp src/settings_window.h
     res/app.rc
 )
 
 target_include_directories(SloppedClipper SYSTEM PRIVATE "${FFMPEG_ROOT}/include")
 target_include_directories(SloppedClipper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/res")
 target_compile_definitions(SloppedClipper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(SloppedClipper PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi ole32 winmm shell32 user32)
+target_link_libraries(SloppedClipper PRIVATE ${FFMPEG_LIBRARIES} d3d11 dxgi ole32 winmm shell32 user32 gdi32 comctl32 mmdevapi uuid)
 
 if(MSVC)
     target_compile_options(SloppedClipper PRIVATE /W4 /utf-8 /permissive- /wd4100)
